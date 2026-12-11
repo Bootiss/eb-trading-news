@@ -7,17 +7,19 @@ Chức năng tin tức và kết nối RDS sẽ làm ở Tuần 2.
 """
 from flask import Flask, jsonify
 
+APP_VERSION = "v2"
+
 application = Flask(__name__)
 
 
 @application.route("/")
 def index():
-    return "<h1>Hello from eb-trading-news</h1><p>Trading news app on AWS Elastic Beanstalk.</p>"
+    return f"<h1>Hello from eb-trading-news</h1><p>Trading news app on AWS Elastic Beanstalk.</p><p>Version: {APP_VERSION}</p>"
 
 
 @application.route("/health")
 def health():
-    return jsonify(status="ok")
+    return jsonify(status="ok", version=APP_VERSION)
 
 
 if __name__ == "__main__":
