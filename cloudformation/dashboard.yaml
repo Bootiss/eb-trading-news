@@ -1,0 +1,36 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: CloudWatch dashboard cho eb-news-env
+
+Parameters:
+  LoadBalancerFullName:
+    Type: String
+  TargetGroupFullName:
+    Type: String
+
+Resources:
+  NewsDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: eb-news-dashboard
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {"type": "metric", "x": 0, "y": 0, "width": 12, "height": 6,
+             "properties": {"title": "Request count", "region": "${AWS::Region}", "stat": "Sum", "period": 60, "view": "timeSeries",
+              "metrics": [["AWS/ApplicationELB", "RequestCount", "LoadBalancer", "${LoadBalancerFullName}"]]}},
+            {"type": "metric", "x": 12, "y": 0, "width": 12, "height": 6,
+             "properties": {"title": "p95 latency (giay)", "region": "${AWS::Region}", "stat": "p95", "period": 60, "view": "timeSeries",
+              "metrics": [["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", "${LoadBalancerFullName}"]]}},
+            {"type": "metric", "x": 0, "y": 6, "width": 12, "height": 6,
+             "properties": {"title": "Ty le loi 5xx (%)", "region": "${AWS::Region}", "period": 60, "view": "timeSeries",
+              "metrics": [
+                ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", "${LoadBalancerFullName}", {"id": "e5", "stat": "Sum", "visible": false}],
+                ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", "${LoadBalancerFullName}", {"id": "req", "stat": "Sum", "visible": false}],
+                [{"expression": "100*FILL(e5,0)/req", "label": "5xx %", "id": "rate"}]]}},
+            {"type": "metric", "x": 12, "y": 6, "width": 12, "height": 6,
+             "properties": {"title": "Instance health", "region": "${AWS::Region}", "stat": "Average", "period": 60, "view": "timeSeries",
+              "metrics": [
+                ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", "${TargetGroupFullName}", "LoadBalancer", "${LoadBalancerFullName}"],
+                ["AWS/ApplicationELB", "UnHealthyHostCount", "TargetGroup", "${TargetGroupFullName}", "LoadBalancer", "${LoadBalancerFullName}"]]}}
+          ]
+        }
