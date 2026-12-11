@@ -7,9 +7,15 @@ Chức năng tin tức và kết nối RDS sẽ làm ở Tuần 2.
 """
 from flask import Flask, jsonify
 
-APP_VERSION = "v2"
+APP_VERSION = "v3-bad"
 
 application = Flask(__name__)
+
+
+# Giả lập lỗi: mọi request đều trả về 500
+@application.before_request
+def simulate_bug():
+    return jsonify(status="error", version=APP_VERSION), 500
 
 
 @application.route("/")
