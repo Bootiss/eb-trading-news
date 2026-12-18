@@ -1,7 +1,10 @@
-from locust import HttpUser, task, between
+from locust import FastHttpUser, task, between
 
-class NguoiDoc(HttpUser):
+
+class NguoiDoc(FastHttpUser):
     wait_time = between(0.5, 1)
+    # Chung chi tu ky (Learner Lab khong co domain) nen khong kiem tra chung chi
+    insecure = True
 
     @task(3)
     def trang_chu(self):
