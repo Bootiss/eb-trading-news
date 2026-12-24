@@ -1,10 +1,12 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: SNS topic va CloudWatch alarm loi 5xx cho eb-news-env
+Description: SNS topic va CloudWatch alarm (5xx, p95 latency, UnHealthyHostCount) cho eb-news-env
 
 Parameters:
   AlertEmail:
     Type: String
   LoadBalancerFullName:
+    Type: String
+  TargetGroupFullName:
     Type: String
 
 Resources:
@@ -37,6 +39,52 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions:
+        - !Ref AlertTopic
+
+  # p95 thoi gian phan hoi tu EC2 (giay) vuot 1 giay trong 3 phut lien tiep
+  P95LatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: eb-news-p95-latency-high
+      Namespace: AWS/ApplicationELB
+      MetricName: TargetResponseTime
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !Ref LoadBalancerFullName
+      ExtendedStatistic: p95
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: 1
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+      OKActions:
+        - !Ref AlertTopic
+
+  # Co it nhat 1 instance khong qua health check trong 2 phut lien tiep
+  UnhealthyHostAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: eb-news-unhealthy-host
+      Namespace: AWS/ApplicationELB
+      MetricName: UnHealthyHostCount
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !Ref LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !Ref TargetGroupFullName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+      OKActions:
         - !Ref AlertTopic
 
 Outputs:
