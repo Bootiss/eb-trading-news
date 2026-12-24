@@ -10,7 +10,7 @@ Biến môi trường (đặt bằng .ebextensions/02-app.config và eb setenv):
   DB_NAME            tên database (mặc định newsdb, tự tạo nếu chưa có)
   DB_PASSWORD_PARAM  tên tham số SecureString trong Parameter Store
   RSS_FEEDS          danh sách link RSS, cách nhau bằng dấu phẩy
-  REFRESH_MINUTES    tin cũ hơn số phút này thì tự lấy lại RSS khi có người vào trang chủ
+  REFRESH_MINUTES    tin cũ hơn số phút này thì thread nền tự lấy lại RSS
 """
 import os
 import socket
@@ -23,7 +23,7 @@ import feedparser
 import pymysql
 from flask import Flask, jsonify, redirect, render_template_string, request, url_for
 
-APP_VERSION = "v7-reuse-conn"
+APP_VERSION = "v8-rss-background"
 
 DB_HOST = os.environ.get("DB_HOST", "")
 DB_USER = os.environ.get("DB_USER", "admin")
@@ -176,6 +176,44 @@ def last_fetch_minutes():
     return (datetime.now(timezone.utc).replace(tzinfo=None) - t).total_seconds() / 60
 
 
+_rss_started = False
+_rss_lock = threading.Lock()
+
+
+def rss_loop():
+    """Chạy nền: mỗi phút kiểm tra tin có cũ hơn REFRESH_MINUTES không, cũ thì lấy RSS.
+    GET_LOCK của MySQL bảo đảm cùng lúc chỉ một process (trên mọi instance) lấy RSS."""
+    while True:
+        try:
+            ensure_db()
+            age = last_fetch_minutes()
+            if age is None or age > REFRESH_MINUTES:
+                with db().cursor() as cur:
+                    cur.execute("SELECT GET_LOCK('eb_news_rss', 0) AS ok")
+                    got_lock = cur.fetchone()["ok"] == 1
+                if got_lock:
+                    try:
+                        added = fetch_rss()
+                        application.logger.info("RSS nen: them %s tin", added)
+                    finally:
+                        with db().cursor() as cur:
+                            cur.execute("SELECT RELEASE_LOCK('eb_news_rss')")
+        except Exception as exc:  # lỗi RSS hay DB không được làm chết thread nền
+            application.logger.warning("RSS nen loi: %s", exc)
+        time.sleep(60)
+
+
+@application.before_request
+def start_rss_thread():
+    global _rss_started
+    if _rss_started:
+        return
+    with _rss_lock:
+        if not _rss_started:
+            threading.Thread(target=rss_loop, name="rss-loop", daemon=True).start()
+            _rss_started = True
+
+
 PAGE = """
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><title>eb-trading-news</title>
@@ -205,9 +243,6 @@ li{margin-bottom:10px} .meta{color:#666;font-size:13px} .tag{background:#eef;pad
 @application.route("/")
 def index():
     ensure_db()
-    age = last_fetch_minutes()
-    if age is None or age > REFRESH_MINUTES:
-        fetch_rss()
     symbol = request.args.get("symbol", "").upper()
     with db().cursor() as cur:
         if symbol in SYMBOLS:
