@@ -21,9 +21,9 @@ from datetime import datetime, timezone
 import boto3
 import feedparser
 import pymysql
-from flask import Flask, jsonify, redirect, render_template_string, request, url_for
+from flask import Flask, abort, jsonify, redirect, render_template_string, request, url_for
 
-APP_VERSION = "v8-rss-background"
+APP_VERSION = "v9-notes-crud"
 
 DB_HOST = os.environ.get("DB_HOST", "")
 DB_USER = os.environ.get("DB_USER", "admin")
@@ -117,6 +117,20 @@ def init_db():
                 published_at DATETIME,
                 fetched_at DATETIME NOT NULL,
                 UNIQUE KEY uq_link (link(255))
+            ) CHARACTER SET utf8mb4
+            """
+        )
+        # Ghi chú của người dùng cho từng tin. Xóa tin thì xóa luôn ghi chú của tin đó.
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS notes (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                news_id INT NOT NULL,
+                content TEXT NOT NULL,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL,
+                KEY idx_news (news_id),
+                CONSTRAINT fk_notes_news FOREIGN KEY (news_id) REFERENCES news(id) ON DELETE CASCADE
             ) CHARACTER SET utf8mb4
             """
         )
@@ -230,7 +244,7 @@ li{margin-bottom:10px} .meta{color:#666;font-size:13px} .tag{background:#eef;pad
 <ul>
 {% for n in news %}
   <li><a href="{{ n.link }}" target="_blank">{{ n.title }}</a><br>
-  <span class="meta">{{ n.source }} | {{ n.published_at }}</span>
+  <span class="meta">{{ n.source }} | {{ n.published_at }} | <a href="{{ url_for('news_detail', news_id=n.id) }}">Ghi chú</a></span>
   {% for s in (n.symbols or '').split(',') if s %}<span class="tag">{{ s }}</span>{% endfor %}</li>
 {% else %}
   <li>Chưa có tin. Bấm "Làm mới tin".</li>
@@ -256,6 +270,140 @@ def index():
     return render_template_string(
         PAGE, news=news, symbols=list(SYMBOLS), version=APP_VERSION, host=socket.gethostname()
     )
+
+
+NOTE_MAX = 2000
+
+NEWS_PAGE = """
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><title>Ghi chú - eb-trading-news</title>
+<style>body{font-family:sans-serif;max-width:900px;margin:20px auto;padding:0 10px}
+li{margin-bottom:10px} .meta{color:#666;font-size:13px} textarea{width:100%;height:80px}
+.err{color:#b00} form.inline{display:inline}</style>
+</head><body>
+<p><a href="{{ url_for('index') }}">Về trang chủ</a></p>
+<h2><a href="{{ n.link }}" target="_blank">{{ n.title }}</a></h2>
+<p class="meta">{{ n.source }} | {{ n.published_at }}</p>
+<h3>Ghi chú ({{ notes|length }})</h3>
+{% if error %}<p class="err">{{ error }}</p>{% endif %}
+<form method="post" action="{{ url_for('note_create', news_id=n.id) }}">
+  <textarea name="content" maxlength="{{ max_len }}" placeholder="Viết ghi chú cho tin này"></textarea><br>
+  <button type="submit">Thêm ghi chú</button>
+</form>
+<ul>
+{% for c in notes %}
+  <li>{{ c.content }}<br>
+  <span class="meta">Sửa lần cuối {{ c.updated_at }}</span>
+  <a href="{{ url_for('note_edit', note_id=c.id) }}">Sửa</a>
+  <form class="inline" method="post" action="{{ url_for('note_delete', note_id=c.id) }}"
+        onsubmit="return confirm('Xóa ghi chú này?')"><button type="submit">Xóa</button></form></li>
+{% else %}
+  <li>Chưa có ghi chú.</li>
+{% endfor %}
+</ul>
+</body></html>
+"""
+
+EDIT_PAGE = """
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><title>Sửa ghi chú</title>
+<style>body{font-family:sans-serif;max-width:900px;margin:20px auto;padding:0 10px}
+textarea{width:100%;height:120px} .err{color:#b00}</style>
+</head><body>
+<p><a href="{{ url_for('news_detail', news_id=c.news_id) }}">Quay lại tin</a></p>
+<h3>Sửa ghi chú</h3>
+{% if error %}<p class="err">{{ error }}</p>{% endif %}
+<form method="post">
+  <textarea name="content" maxlength="{{ max_len }}">{{ c.content }}</textarea><br>
+  <button type="submit">Lưu</button>
+</form>
+</body></html>
+"""
+
+
+def clean_note(text):
+    """Trả về (nội dung, lỗi). Ghi chú không được rỗng và không dài quá NOTE_MAX ký tự."""
+    text = (text or "").strip()
+    if not text:
+        return None, "Ghi chú đang trống."
+    if len(text) > NOTE_MAX:
+        return None, f"Ghi chú dài quá {NOTE_MAX} ký tự."
+    return text, None
+
+
+def get_news_or_404(news_id):
+    with db().cursor() as cur:
+        cur.execute("SELECT * FROM news WHERE id = %s", (news_id,))
+        n = cur.fetchone()
+    if n is None:
+        abort(404)
+    return n
+
+
+def get_note_or_404(note_id):
+    with db().cursor() as cur:
+        cur.execute("SELECT * FROM notes WHERE id = %s", (note_id,))
+        c = cur.fetchone()
+    if c is None:
+        abort(404)
+    return c
+
+
+def render_news(n, error=None, status=200):
+    with db().cursor() as cur:
+        cur.execute("SELECT * FROM notes WHERE news_id = %s ORDER BY updated_at DESC", (n["id"],))
+        notes = cur.fetchall()
+    return render_template_string(NEWS_PAGE, n=n, notes=notes, error=error, max_len=NOTE_MAX), status
+
+
+# Read: xem một tin và các ghi chú của tin đó
+@application.route("/news/<int:news_id>")
+def news_detail(news_id):
+    ensure_db()
+    return render_news(get_news_or_404(news_id))
+
+
+# Create: thêm ghi chú cho một tin
+@application.route("/news/<int:news_id>/notes", methods=["POST"])
+def note_create(news_id):
+    ensure_db()
+    n = get_news_or_404(news_id)
+    content, error = clean_note(request.form.get("content"))
+    if error:
+        return render_news(n, error=error, status=400)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with db().cursor() as cur:
+        cur.execute(
+            "INSERT INTO notes (news_id, content, created_at, updated_at) VALUES (%s, %s, %s, %s)",
+            (news_id, content, now, now),
+        )
+    return redirect(url_for("news_detail", news_id=news_id))
+
+
+# Update: sửa nội dung một ghi chú
+@application.route("/notes/<int:note_id>/edit", methods=["GET", "POST"])
+def note_edit(note_id):
+    ensure_db()
+    c = get_note_or_404(note_id)
+    if request.method == "GET":
+        return render_template_string(EDIT_PAGE, c=c, error=None, max_len=NOTE_MAX)
+    content, error = clean_note(request.form.get("content"))
+    if error:
+        return render_template_string(EDIT_PAGE, c=c, error=error, max_len=NOTE_MAX), 400
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with db().cursor() as cur:
+        cur.execute("UPDATE notes SET content = %s, updated_at = %s WHERE id = %s", (content, now, note_id))
+    return redirect(url_for("news_detail", news_id=c["news_id"]))
+
+
+# Delete: xóa một ghi chú
+@application.route("/notes/<int:note_id>/delete", methods=["POST"])
+def note_delete(note_id):
+    ensure_db()
+    c = get_note_or_404(note_id)
+    with db().cursor() as cur:
+        cur.execute("DELETE FROM notes WHERE id = %s", (note_id,))
+    return redirect(url_for("news_detail", news_id=c["news_id"]))
 
 
 @application.route("/refresh")
