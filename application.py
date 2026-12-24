@@ -23,7 +23,7 @@ import feedparser
 import pymysql
 from flask import Flask, jsonify, redirect, render_template_string, request, url_for
 
-APP_VERSION = "v6-initdb-once"
+APP_VERSION = "v7-reuse-conn"
 
 DB_HOST = os.environ.get("DB_HOST", "")
 DB_USER = os.environ.get("DB_USER", "admin")
@@ -85,6 +85,21 @@ def get_conn(with_db=True):
     )
 
 
+_local = threading.local()
+
+
+def db():
+    """Mỗi thread giữ một kết nối MySQL và dùng lại cho các request sau.
+    ping(reconnect=True) tự nối lại nếu RDS đã đóng kết nối (ví dụ sau wait_timeout)."""
+    conn = getattr(_local, "conn", None)
+    if conn is None or not conn.open:
+        conn = get_conn()
+        _local.conn = conn
+    else:
+        conn.ping(reconnect=True)
+    return conn
+
+
 def init_db():
     """Tạo database và bảng nếu chưa có. Chạy được nhiều lần không lỗi."""
     with get_conn(with_db=False) as conn, conn.cursor() as cur:
@@ -131,7 +146,7 @@ def fetch_rss():
     """Lấy tin từ các nguồn RSS, lưu vào RDS, bỏ qua tin trùng link. Trả về số tin mới."""
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     added = 0
-    with get_conn() as conn, conn.cursor() as cur:
+    with db().cursor() as cur:
         for url in RSS_FEEDS:
             feed = feedparser.parse(url)
             source = feed.feed.get("title", url)[:200]
@@ -153,7 +168,7 @@ def fetch_rss():
 
 
 def last_fetch_minutes():
-    with get_conn() as conn, conn.cursor() as cur:
+    with db().cursor() as cur:
         cur.execute("SELECT MAX(fetched_at) AS t FROM news")
         t = cur.fetchone()["t"]
     if t is None:
@@ -194,7 +209,7 @@ def index():
     if age is None or age > REFRESH_MINUTES:
         fetch_rss()
     symbol = request.args.get("symbol", "").upper()
-    with get_conn() as conn, conn.cursor() as cur:
+    with db().cursor() as cur:
         if symbol in SYMBOLS:
             cur.execute(
                 "SELECT * FROM news WHERE FIND_IN_SET(%s, symbols) ORDER BY published_at DESC LIMIT 50",
@@ -225,7 +240,7 @@ def health():
 def health_db():
     try:
         ensure_db()
-        with get_conn() as conn, conn.cursor() as cur:
+        with db().cursor() as cur:
             cur.execute("SELECT COUNT(*) AS n FROM news")
             n = cur.fetchone()["n"]
         return jsonify(db="ok", news_count=n)
