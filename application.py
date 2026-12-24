@@ -1,5 +1,5 @@
 """
-eb-trading-news - Tuần 2: Flask nối RDS MySQL, lấy tin từ RSS.
+eb-trading-news - Tuần 3: sửa nút thắt hiệu năng (init_db, kết nối DB, RSS).
 
 Beanstalk (Python platform) chạy gunicorn với WSGIPath = application:application,
 nên biến WSGI trong file này phải tên là `application`.
@@ -14,6 +14,7 @@ Biến môi trường (đặt bằng .ebextensions/02-app.config và eb setenv):
 """
 import os
 import socket
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -22,7 +23,7 @@ import feedparser
 import pymysql
 from flask import Flask, jsonify, redirect, render_template_string, request, url_for
 
-APP_VERSION = "v5-rds-rss"
+APP_VERSION = "v6-initdb-once"
 
 DB_HOST = os.environ.get("DB_HOST", "")
 DB_USER = os.environ.get("DB_USER", "admin")
@@ -106,6 +107,21 @@ def init_db():
         )
 
 
+_db_ready = False
+_db_lock = threading.Lock()
+
+
+def ensure_db():
+    """Gọi init_db đúng một lần cho mỗi process gunicorn, không chạy lại ở mỗi request."""
+    global _db_ready
+    if _db_ready:
+        return
+    with _db_lock:
+        if not _db_ready:
+            init_db()
+            _db_ready = True
+
+
 def tag_symbols(text):
     text = text.lower()
     return ",".join(sym for sym, words in SYMBOLS.items() if any(w in text for w in words))
@@ -173,7 +189,7 @@ li{margin-bottom:10px} .meta{color:#666;font-size:13px} .tag{background:#eef;pad
 
 @application.route("/")
 def index():
-    init_db()
+    ensure_db()
     age = last_fetch_minutes()
     if age is None or age > REFRESH_MINUTES:
         fetch_rss()
@@ -194,7 +210,7 @@ def index():
 
 @application.route("/refresh")
 def refresh():
-    init_db()
+    ensure_db()
     fetch_rss()
     return redirect(url_for("index"))
 
@@ -208,7 +224,7 @@ def health():
 @application.route("/health/db")
 def health_db():
     try:
-        init_db()
+        ensure_db()
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS n FROM news")
             n = cur.fetchone()["n"]
